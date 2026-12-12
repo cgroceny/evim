@@ -134,13 +134,13 @@ Geliştirme sırası: npm ci → npm test → npm run dev.
 Üretim derlemesi: npm run build.
 Yayın: vercel deploy --prod (klasör `vercel link` ile projeye bağlıyken).
 
-Node 22.12 veya üstü gerekir. Vite yerelde istemciyi sunar; bulut API Vercel'de çalışır. tests/feature-ui.html ve tests/climate-ui.html yalnız yerel, sentetik Home Assistant verili UI testleridir; tests/ klasörü Vercel yüklemesine dahil edilmez. Üretim derlemesi dist/sw.js uygulama kabuğunu da üretir.
+Node 22.12 veya üstü gerekir. Vite yerelde istemciyi sunar. Bulut API Vercel'de çalışır. Yerel test ekranları örnek Home Assistant verileri kullanır. `tests/feature-ui.html` enerji ve keşif, `tests/climate-ui.html` klima, `tests/air-ui.html` hava cihazları ve lambalar içindir. Son adrese `?mobile` ekleyerek 375 piksel genişliğinde deneyebilirsin. Vercel yüklemesi tests/ klasörünü dışarıda bırakır. Üretim derlemesi dist/sw.js uygulama kabuğunu da üretir.
 
 Alan adını aynı Vercel projesine ekleyip DNS kayıtlarını uygulamak yeterlidir; sunucu deposu aynı kalır. Yeni adreste hesaba/Home Assistant'a yeniden giriş ve gerekirse Home Assistant CORS kökenini güncelleme gerekir. Yerel HTTP adresi HTTPS Vercel sayfasından kullanılamaz; erişilebilir, geçerli HTTPS adresi gerekir.
 
 ## Doğrulama ve kaynaklar
 
-62 otomatik test: eski kayıtları taşıma, CRUD ve ilişkiler, enerji birimleri/tarih aralıkları/yaz saati, eksik ve sıfır tüketim ayrımı, CSV güvenliği, cihaz yetenekleri, bildirim ön kontrolü, program derleme/aktarım/duraklatma/çakışma/kısmi hata, hesap yalıtımı, parola/anahtar/oturum yenileme, eski istemci reddi, sıcaklık kontrolü ve çevrimdışı önbellek sınırları. Klima testleri ayrıca keşif sınıflaması, peteklerden ayrım, yanlış eski sınıflama, gerçek seçenek/yetenek doğrulaması, °C/°F dönüşümü, sınır/adım kontrolü, senaryo derleme ve demo ayarlarının korunmasını kapsar.
+`npm test` ile tüm testleri çalıştırabilirsin. Testler eski kayıtların taşınmasını, cihaz ilişkilerini, enerji verilerini, CSV aktarımını, senaryoları, programların yayımlanmasını ve duraklatılmasını, hesap yalıtımını ve çevrimdışı önbelleği kapsar. Hava cihazları ve aydınlatma testlerinde bekleyen kayıtlar, desteklenen modlar, nem sınırları, renk ve parlaklık komutları kontrol edilir. Oturum testlerinde farklı hesaplara geçiş ve Home Assistant otomasyon adresi de doğrulanır.
 
 Yerel tarayıcı doğrulaması: tarife/maliyet/aylık hedef ve yenileme sonrası kayıt, 320/390 px enerji grafiği/tablosu, mobil menü, priz aç/kapat ve favori, taslak uyarısı, sayısal program+koşul, bağlantısız aktarım engeli, cihaz+bildirim senaryosu. Sentetik sunucu verisiyle 10 kWh ana + 3 kWh alt sayaçta ana toplamın 10 kalması ve dört cihazın odasıyla tek seferde keşfi doğrulandı. Klima için 320/390 px düzen, cihaz ekleme, soğutma modu, elle ve düğmeyle hedef, fan, iki kanat yönü, uyku ayarı, kapatma, bağlantısız kontrol engeli, iki adımlı senaryo ve yenileme sonrası kayıt doğrulandı. Fiziksel cihaz ve kullanıcı hesabıyla uçtan uca canlı deneme yapılmadı.
 
