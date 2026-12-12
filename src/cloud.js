@@ -27,6 +27,14 @@ export async function api(action, method = "GET", body) {
   return data;
 }
 
+// Older drafts may carry Vercel's compressed GET validator. Reuse only the
+// matching strong server revision. A genuine edit must still conflict.
+export function draftRevision(local, server) {
+  return typeof server === "string" && server.startsWith('"') && local === "W/" + server
+    ? server
+    : local;
+}
+
 // GET state answers guests with { user: null }. Where a signed-in account is
 // required, treat that the same as an expired session.
 export function requireUser(result) {

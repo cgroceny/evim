@@ -97,7 +97,7 @@ import { triggerLabel } from "./programs.js";
 import { useAppLifecycle } from "./lifecycle.js";
 import { energyUnit } from "./energy.js";
 import AccountSecurity from "./AccountSecurity.jsx";
-import { api, requireUser } from "./cloud.js";
+import { api, requireUser, draftRevision } from "./cloud.js";
 import { companionCommand } from "./companions.js";
 import {
   connectHomeAssistant,
@@ -486,8 +486,9 @@ export default function App() {
     setConflict(false);
     setSyncError("");
     if (cached?.dirty) {
-      replace(next, cached.revision, true);
-      if (cached.revision !== result.revision) {
+      const base = draftRevision(cached.revision, result.revision);
+      replace(next, base, true);
+      if (base !== result.revision) {
         setConflict(true);
         setSyncError(
           "Başka bir cihazda yeni değişiklikler var. Yerel taslak korunuyor.",
@@ -515,8 +516,9 @@ export default function App() {
           );
         } catch {}
         if (cached?.dirty) {
-          replace(validateState(cached.state), cached.revision, true);
-          if (cached.revision !== r.revision) {
+          const base = draftRevision(cached.revision, r.revision);
+          replace(validateState(cached.state), base, true);
+          if (base !== r.revision) {
             setConflict(true);
             setSyncError("Yerel taslak ve buluttaki kayıt farklı.");
           }
@@ -1723,7 +1725,7 @@ export default function App() {
           {page === "energy" && (
             <EnergyPage
               state={data}
-              entities={entities}
+              entities={visibleEntities}
               metadata={metadata}
               live={live}
               ready={ready}
