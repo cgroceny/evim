@@ -155,8 +155,23 @@ export default function HelpPage({
   const guides = [
     [
       "Nereden başlamalıyım?",
-      "Önce hesabınla giriş yap. Ev sunucunun HTTPS adresiyle bağlan, Entegrasyonlar bölümünde cihazlarını seçerek içe aktar. Oda eşlemesini ve Enerji kaynaklarını tamamla.",
+      "Hesabınla giriş yapıp ev sunucunun HTTPS adresine bağlan. Entegrasyonlar bölümünde bekleyen kayıtları eşleştir, yeni cihazları içe aktar. Sonra odaları ve enerji kaynaklarını seç.",
       "integrations",
+    ],
+    [
+      "Bekleyen bir cihazı nasıl etkinleştiririm?",
+      "Home Assistant’a bağlandıktan sonra Entegrasyonlar’da Yenile’ye dokun. Bulunan cihazın altında bekleyen kaydı seçip Eşleştir’e dokun. Varlık kimliğini ve odayı kontrol et. Hazır olduğunda “Kontrollere dahil et” seçeneğini açıp kaydet.",
+      "integrations",
+    ],
+    [
+      "Xiaomi hava cihazlarım hangi kayda bağlanır?",
+      "Xiaomi Home’da cihazların göründüğü bölgeyi ve evi seç. Smart Air Purifier Elite için fan, Humidifier Pro için humidifier ile başlayan varlığı ara. Bu seçenekler görünmüyorsa model kodunu ve entegrasyon desteğini kontrol et. Varsa PM2.5, filtre ömrü ve nem sensörlerini ayrıca ekleyebilirsin.",
+      "integrations",
+    ],
+    [
+      "Üç Tapo lambayı nasıl ayırt ederim?",
+      "Tapo’da her lambaya konumunu belirten farklı bir ad ver. Home Assistant’ta TP-Link Smart Home’u kur. Üç ayrı light varlığını birer kayda eşleştir. Bağlantı sorunu olursa Tapo Lab’de üçüncü taraf uyumluluğu ayarını kontrol et. Renk ve parlaklık desteği modele bağlıdır.",
+      "lights",
     ],
     [
       "Her Wi-Fi cihazını ekleyebilir miyim?",
@@ -195,7 +210,7 @@ export default function HelpPage({
     ],
     [
       "Gree klimanın bütün ayarları nerede?",
-      "Cihazlar ekranında klima kartında: hedef sıcaklık (1° adım), mod, fan, dikey ve yatay kanat, hazır ayarlar (Ekonomi, Turbo, Uyku, 8°C koruma) ve Cihaz özellikleri bölümünde panel ışığı, sessiz mod, X-Fan, taze hava. Bu anahtarlar Home Assistant’tan geldiği için önce sunucuya bağlanıp Entegrasyonlar’da bağlantı bilgilerini yenile.",
+      "Cihazlar ekranında klima kartını aç. Hedef sıcaklık, mod, fan, kanat yönü ve ek anahtarlar Home Assistant’ın sunduğu özelliklere göre değişir. Eksik ayarlar için Entegrasyonlar’da bağlantı bilgilerini yenile.",
       "devices",
     ],
     [

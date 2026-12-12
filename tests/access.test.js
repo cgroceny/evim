@@ -196,3 +196,44 @@ test("Simultaneous sign-ins on two devices both succeed", async () => {
   assert.equal((await ctx.svc.session(a.token)).username, "owner_test");
   assert.equal((await ctx.svc.session(b.token)).username, "owner_test");
 });
+
+test("Password login retries a session-only conflict but stops after password recovery", async () => {
+  const { svc, repo } = setup();
+  const owner = await register(svc);
+  const username = owner.user.username;
+  const credentials = { username, password: "Synthetic-password-1234!" };
+  const write = repo.write;
+  let beforeSave;
+  repo.write = async (key, value, etag) => {
+    if (key === pathFor(username) && beforeSave) {
+      const change = beforeSave;
+      beforeSave = null;
+      await change();
+    }
+    return write(key, value, etag);
+  };
+  beforeSave = () => svc.logout(owner.token);
+  const session = await svc.login(credentials, "phone");
+  assert.equal((await svc.session(session.token)).id, owner.user.id);
+
+  beforeSave = () => svc.recover({
+    username, recoveryCode: owner.recoveryCode, password: "Replacement-password-1234!",
+  }, "desktop");
+  await assert.rejects(() => svc.login(credentials, "phone"), e => e.status === 401);
+  await assert.rejects(() => svc.session(session.token), e => e.status === 401);
+});
+
+test("Closing other sessions and refreshing recovery preserve a code-only session's expiry", async () => {
+  const ctx = setup();
+  const expiresAt = Date.now() + 30000;
+  const { code } = await provision(ctx, "owner_test", expiresAt);
+  let current = await ctx.svc.loginCode({ username: "owner_test", accessCode: code }, "phone");
+  for (const mode of ["sessions", "recovery"]) {
+    current = await ctx.svc.security(current.token, {
+      mode, accountId: current.user.id, currentCode: code,
+    });
+    const claim = JSON.parse(Buffer.from(current.token.split(".")[0], "base64url"));
+    assert.equal(claim.expires, expiresAt);
+    assert.equal((await ctx.svc.session(current.token)).id, current.user.id);
+  }
+});

@@ -4,5 +4,6 @@ tests
 scripts/account-access.mjs
 README.md
 *.png
+*.patch
 .env*
 .vercel

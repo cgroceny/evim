@@ -11,7 +11,8 @@ export const DEVICE_TYPES = {
   sensor: "Ölçüm sensörü",
   binary_sensor: "Durum sensörü",
   switch: "Priz / anahtar",
-  fan: "Fan",
+  fan: "Fan / hava temizleyici",
+  humidifier: "Nemlendirici / nem alıcı",
   cover: "Perde / panjur",
   media_player: "Medya oynatıcı",
   scene: "Home Assistant sahnesi",
@@ -26,6 +27,9 @@ export const DEVICE_TYPES = {
 export const SENSOR_CLASSES = {
   temperature: "Sıcaklık",
   humidity: "Nem",
+  pm25: "PM2.5",
+  pm10: "PM10",
+  aqi: "Hava kalitesi indeksi",
   energy: "Enerji (kWh)",
   power: "Anlık güç (W)",
   battery: "Pil",
@@ -58,6 +62,13 @@ export const OPERATIONS = {
     ["on", "Aç"],
     ["off", "Kapat"],
     ["percentage", "Hız (%)"],
+    ["preset_mode", "Çalışma modu"],
+  ],
+  humidifier: [
+    ["on", "Aç"],
+    ["off", "Kapat"],
+    ["humidity", "Hedef nem (%)"],
+    ["mode", "Çalışma modu"],
   ],
   cover: [
     ["open", "Aç"],
@@ -79,9 +90,20 @@ export const OPERATIONS = {
   select: [["option", "Seçenek seç"]],
   input_select: [["option", "Seçenek seç"]],
 };
-export const optionOperation = (op) => op === "option" || !!CLIMATE_OPTIONS[op];
+const optionKeys = { ...CLIMATE_OPTIONS, option: "options", mode: "available_modes" };
+export const optionOperation = (op) => Object.hasOwn(optionKeys, op);
+export function operationOptions(op, attrs) {
+  const values = attrs?.[optionKeys[op]];
+  return Array.isArray(values) ? values.filter((v) => typeof v === "string" && v.trim()) : [];
+}
+export function humidityLimits(attrs) {
+  const { min_humidity: min, max_humidity: max, target_humidity_step: step = 1 } = attrs;
+  if (![min, max, step].every(Number.isFinite) || min < 0 || max > 100 || min >= max || step <= 0)
+    return null;
+  return { min, max, step };
+}
 export const valueOperation = (op) =>
-  ["percentage", "position", "volume", "value", "temperature"].includes(op) ||
+  ["percentage", "humidity", "position", "volume", "value", "temperature"].includes(op) ||
   optionOperation(op);
 export function validateDeviceAction(device, action) {
   if (
@@ -90,10 +112,12 @@ export function validateDeviceAction(device, action) {
   )
     throw new Error("Bu cihaz için geçerli bir işlem seçin.");
   if (
-    ["percentage", "position", "volume"].includes(action.operation) &&
+    ["percentage", "humidity", "position", "volume"].includes(action.operation) &&
     (!Number.isFinite(action.value) || action.value < 0 || action.value > 100)
   )
     throw new Error("Değer 0–100 arasında olmalı.");
+  if (action.operation === "percentage" && !Number.isInteger(action.value))
+    throw new Error("Fan hızını tam sayı olarak girin.");
   if (
     action.operation === "value" &&
     (!Number.isFinite(action.value) || Math.abs(action.value) > 1e12)
@@ -120,13 +144,16 @@ export function supportsOperation(type, op, entity) {
   if (!entity) return true;
   const a = entity.attributes || {},
     f = a.supported_features || 0;
+  if (optionOperation(op) && !operationOptions(op, a).length) return false;
+  if (type === "humidifier" && op === "humidity")
+    return Number.isFinite(a.humidity) && !!humidityLimits(a);
   if (type === "climate") {
-    if (CLIMATE_OPTIONS[op] && !a[CLIMATE_OPTIONS[op]]?.length) return false;
     return CLIMATE_FLAGS[op] ? !!(f & CLIMATE_FLAGS[op]) : op === "hvac_mode";
   }
   const flag = {
     cover: { open: 1, close: 2, position: 4, stop: 8 },
-    fan: { percentage: 1 },
+    fan: { percentage: 1, preset_mode: 8, off: 16, on: 32 },
+    humidifier: { mode: 1 },
     media_player: { play: 16384, pause: 1, stop: 4096, volume: 4 },
   }[type]?.[op];
   return flag ? !!(f & flag) : true;
@@ -164,11 +191,21 @@ export function deviceCommand(
     case "swing_mode":
     case "swing_horizontal_mode":
     case "preset_mode":
-      if (!a[CLIMATE_OPTIONS[valid.operation]]?.includes(valid.value))
+    case "mode":
+      if (!operationOptions(valid.operation, a).includes(valid.value))
         throw new Error(device.name + ": bu seçenek artık mevcut değil.");
       service = "set_" + valid.operation;
       data[valid.operation] = valid.value;
       break;
+    case "humidity": {
+      const { min, max, step } = humidityLimits(a);
+      const steps = (valid.value - min) / step;
+      if (valid.value < min || valid.value > max || Math.abs(steps - Math.round(steps)) > 1e-6)
+        throw new Error(device.name + `: Hedef nem %${min}–${max} aralığında, ${step} adımla ayarlanabilir.`);
+      service = "set_humidity";
+      data.humidity = valid.value;
+      break;
+    }
     case "on":
       service = "turn_on";
       break;
@@ -232,7 +269,7 @@ export function deviceCommand(
       break;
     }
     case "option":
-      if (!a.options?.includes(valid.value))
+      if (!operationOptions("option", a).includes(valid.value))
         throw new Error(device.name + ": bu seçenek artık mevcut değil.");
       service = "select_option";
       data.option = valid.value;
@@ -245,6 +282,7 @@ export function deviceCommand(
   return [domain, service, data, { entity_id: device.entityId }];
 }
 export function applyDeviceAction(device, action) {
+  if (!device.enabled) throw new Error(device.name + " devre dışı.");
   const a = validateDeviceAction(device, action);
   if (device.type === "climate") {
     const demo = demoClimateEntity(device);
@@ -273,6 +311,8 @@ export function applyDeviceAction(device, action) {
               : device.demoState,
     };
   }
+  if (["fan", "humidifier"].includes(device.type) && optionOperation(a.operation))
+    return { ...device, demoMode: a.value };
   const demoState =
     {
       on: "on",
@@ -317,6 +357,18 @@ export function deviceReading(d, entities, live) {
     available: d.enabled,
     attributes: {
       percentage: Number(d.demoValue) || 0,
+      ...(d.type === "fan" && {
+        preset_modes: ["auto", "sleep", "low", "high"],
+        preset_mode: d.demoMode || "auto",
+      }),
+      ...(d.type === "humidifier" && {
+        current_humidity: d.humidity,
+        humidity: Number(d.demoValue) || 0,
+        min_humidity: 0,
+        max_humidity: 100,
+        available_modes: ["auto", "normal", "sleep"],
+        mode: d.demoMode || "auto",
+      }),
       current_position: Number(d.demoValue) || 0,
       volume_level: (Number(d.demoValue) || 0) / 100,
       min: 0,
@@ -387,5 +439,30 @@ export function temperatureC(entity) {
   if (a.unit_of_measurement === "K") return value - 273.15;
   return a.device_class === "temperature" || a.unit_of_measurement === "°C"
     ? value
+    : null;
+}
+
+// Use measured humidity only. The humidifier's "humidity" is its target.
+export function roomHumidity(devices, entities, sensor, registry = []) {
+  const percent = (n) => Number.isFinite(n) && n >= 0 && n <= 100 ? n : null;
+  const primary = entities[sensor?.entityId];
+  if (available(primary) && percent(primary.attributes?.humidity) != null)
+    return primary.attributes.humidity;
+  const owner = registry.find((r) => r.entity_id === sensor?.entityId)?.device_id;
+  const readings = devices.filter((d) => d.enabled && d.type === "sensor" &&
+    d.sensorClass === "humidity" && available(entities[d.entityId]));
+  const matching = owner && readings.find((d) =>
+    registry.some((r) => r.device_id === owner && r.entity_id === d.entityId));
+  const source = matching || (readings.length === 1 && readings[0]);
+  if (source) {
+    const entity = entities[source.entityId];
+    if (String(entity.state ?? "").trim() &&
+        (!entity.attributes?.unit_of_measurement || entity.attributes.unit_of_measurement === "%"))
+      return percent(Number(entity.state));
+  }
+  const humidifiers = devices.filter((d) => d.enabled && d.type === "humidifier" &&
+    available(entities[d.entityId]));
+  return humidifiers.length === 1
+    ? percent(entities[humidifiers[0].entityId].attributes?.current_humidity)
     : null;
 }

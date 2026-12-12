@@ -18,6 +18,7 @@ import {
   powerWatts,
   summarizeStatistics,
   estimatedCost,
+  canExportEnergy,
   energyCsv,
 } from "./energy.js";
 import { loadEnergyStatistics } from "./ha.js";
@@ -539,7 +540,7 @@ export default function EnergyPage({
           </button>
           <button
             className="text-button"
-            disabled={!report || total === null}
+            disabled={!canExportEnergy(report?.series)}
             onClick={() =>
               download(
                 "evim-enerji-" + period + ".csv",

@@ -9,10 +9,11 @@ import {
   OPERATIONS,
   valueOperation,
   optionOperation,
+  operationOptions,
+  humidityLimits,
   supportsOperation,
 } from "./devices.js";
 import {
-  CLIMATE_OPTIONS,
   climateOptionLabel,
   demoClimateEntity,
   inferClimateRole,
@@ -24,8 +25,7 @@ function DeviceActionValue({ action, index, device, entities, onChange }) {
   const entity =
     entities[device?.entityId] ||
     (device?.type === "climate" ? demoClimateEntity(device) : null);
-  const options =
-    entity?.attributes?.[CLIMATE_OPTIONS[action.operation] || "options"] || [];
+  const options = operationOptions(action.operation, entity?.attributes);
   const label =
     `Adım ${index + 1} değeri` +
     (action.operation === "temperature" ? " (°C)" : "");
@@ -56,16 +56,17 @@ function DeviceActionValue({ action, index, device, entities, onChange }) {
         ]}
       />
     );
-  const percent = ["percentage", "position", "volume"].includes(
+  const percent = ["percentage", "humidity", "position", "volume"].includes(
     action.operation,
   );
+  const limits = action.operation === "humidity" ? humidityLimits(entity?.attributes || {}) : null;
   return (
     <Input
       label={label}
       type={optionOperation(action.operation) ? "text" : "number"}
-      step="any"
-      min={percent ? 0 : undefined}
-      max={percent ? 100 : undefined}
+      step={limits?.step ?? (action.operation === "percentage" ? 1 : "any")}
+      min={limits?.min ?? (percent ? 0 : undefined)}
+      max={limits?.max ?? (percent ? 100 : undefined)}
       value={action.value ?? ""}
       onChange={onChange}
       required
@@ -169,7 +170,7 @@ const targets = (state, type) =>
       : type === "room"
         ? state.rooms
         : state.modes
-  ).map((x) => [x.id, x.name]);
+  ).map((x) => [x.id, x.enabled === false ? x.name + " · Devre dışı" : x.name]);
 function LightFields({ value, set, prefix = "" }) {
   return (
     <>
@@ -203,9 +204,9 @@ function LightFields({ value, set, prefix = "" }) {
         <Input
           label={prefix + "Beyaz tonu (K)"}
           type="number"
-          min="2000"
-          max="6500"
-          step="100"
+          min="1000"
+          max="40000"
+          step="1"
           required
           value={value.kelvin}
           onChange={(kelvin) => set({ kelvin })}
@@ -230,6 +231,7 @@ export default function Editor({
   onClose,
   isNew,
   services,
+  pairing = false,
 }) {
   const [draft, setDraft] = useState(() => structuredClone(record));
   const [error, setError] = useState("");
@@ -289,13 +291,17 @@ export default function Editor({
     }
   }
   const entityDomain = kind === "lights" ? "light" : draft.type;
+  const pending = pairing || (!record.enabled && !record.entityId && !isNew &&
+    (kind === "devices" || kind === "lights"));
+  const used = new Set([...state.devices, ...state.lights]
+    .filter((item) => item.id !== record.id)
+    .map((item) => item.entityId));
   const liveOptions = Object.values(entities || {}).filter((e) =>
-    e.entity_id.startsWith(entityDomain + "."),
-  );
+    e.entity_id.startsWith(entityDomain + ".") && !used.has(e.entity_id));
   return (
     <Modal
       title={
-        (isNew ? "Yeni " : "") + LABELS[kind] + (isNew ? " ekle" : " düzenle")
+        (isNew ? "Yeni " : "") + LABELS[kind] + (isNew ? " ekle" : pairing ? " eşleştir" : " düzenle")
       }
       onClose={close}
       wide={kind === "scenes"}
@@ -413,6 +419,13 @@ export default function Editor({
         )}
         {(kind === "devices" || kind === "lights") && (
           <>
+            {pending && (
+              <p className="small-note">
+                Home Assistant’ta bu cihaza ait kimliği seç. Kontrolü açmak
+                için “Kontrollere dahil et” seçeneğini etkinleştir. Kaydetmek
+                cihaza komut göndermez.
+              </p>
+            )}
             <Select
               label="Oda"
               value={draft.roomId}
@@ -427,6 +440,7 @@ export default function Editor({
                   set({
                     type,
                     entityId: "",
+                    ...(pending ? { enabled: false } : {}),
                     climateRole: "independent",
                     sensorClass: type === "sensor" ? "temperature" : "generic",
                   })
@@ -452,12 +466,25 @@ export default function Editor({
               onChange={(protocol) => set({ protocol })}
               options={protocol}
             />
+            {pending && liveOptions.length > 0 && (
+              <Select
+                label="Bulunan varlıklar"
+                value={liveOptions.some((e) => e.entity_id === draft.entityId) ? draft.entityId : ""}
+                onChange={(entityId) => set({ entityId, enabled: false })}
+                options={[
+                  ["", "Varlık seç"],
+                  ...liveOptions.map((e) => [e.entity_id,
+                    [e.attributes?.friendly_name, e.entity_id].filter(Boolean).join(" · ")]),
+                ]}
+              />
+            )}
             <Input
               label="Home Assistant varlık kimliği"
               value={draft.entityId}
               onChange={(entityId) =>
                 set({
                   entityId,
+                  ...(pending ? { enabled: false } : {}),
                   ...(draft.type === "climate" && entities[entityId]
                     ? { climateRole: inferClimateRole(entities[entityId]) }
                     : {}),
@@ -466,7 +493,8 @@ export default function Editor({
               placeholder={entityDomain + ".ornek_cihaz"}
               maxLength="150"
               list="ha-entity-options"
-              hint="Boş bırakabilirsin. Bu alan fiziksel cihaz eşleştirmesidir; örnek verilerden ayrıdır."
+              required={pending && draft.enabled}
+              hint={pending ? `Örnek kimlik ${entityDomain}.ornek_cihaz. Daha sonra eşleştirmek için boş bırak.` : "Boş bırakırsan bu kayıt yalnızca demoda kullanılabilir."}
             />
             <datalist id="ha-entity-options">
               {liveOptions.map((e) => (
@@ -480,6 +508,7 @@ export default function Editor({
               <Toggle
                 label="Kontrollere dahil et"
                 checked={draft.enabled}
+                disabled={pending && !draft.entityId?.trim()}
                 onChange={(enabled) => set({ enabled })}
               />
             </div>
@@ -514,7 +543,7 @@ export default function Editor({
             maxLength="500"
           />
         )}
-        {kind === "devices" && (
+        {kind === "devices" && !pending && (
           <fieldset>
             <legend>Örnek ölçümler · yalnızca demo</legend>
             <div className="edit-grid">
@@ -571,7 +600,7 @@ export default function Editor({
             </div>
           </fieldset>
         )}
-        {kind === "lights" && (
+        {kind === "lights" && !pending && (
           <fieldset>
             <legend>Başlangıç / demo görünümü</legend>
             <div className="edit-grid">

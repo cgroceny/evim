@@ -431,6 +431,7 @@
 }
 .device-reading {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   gap: 8px;
   margin: 25px 0;
@@ -446,6 +447,55 @@
 }
 .device-reading.unavailable {
   color: #ad8061;
+}
+.pair-device,
+.light-card > .secondary-button {
+  margin-top: 20px;
+}
+.pair-device p {
+  margin-bottom: 14px;
+}
+.pairing-list ul {
+  margin: 14px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.pairing-list li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border-top: 1px solid var(--line);
+  padding: 13px 0;
+}
+.pairing-list li:last-child {
+  padding-bottom: 0;
+}
+.pairing-list li > div {
+  flex: 1;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.pairing-list small {
+  color: var(--muted);
+  display: block;
+  margin-top: 4px;
+}
+.pairing-list li .secondary-button {
+  min-height: 44px;
+  padding: 0 14px;
+  width: auto;
+}
+@media (max-width: 430px) {
+  .pairing-list li {
+    gap: 8px;
+  }
+  .pairing-list .record-icon {
+    display: none;
+  }
+}
+.device-card .device-value select {
+  min-width: 0;
+  max-width: 100%;
 }
 .ha-readings {
   margin-bottom: 22px;

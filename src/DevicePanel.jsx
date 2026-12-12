@@ -8,7 +8,8 @@ import {
   Square,
   ArrowUp,
   ArrowDown,
-  Settings2,
+  Wind,
+  Droplets,
   Search,
   Plus,
   PlugZap,
@@ -17,36 +18,67 @@ import {
   DEVICE_TYPES,
   OPERATIONS,
   valueOperation,
+  optionOperation,
+  operationOptions,
+  humidityLimits,
   deviceReading,
   stateLabel,
   supportsOperation,
 } from "./devices.js";
-import ClimateControls from "./ClimateControls.jsx";
+import ClimateControls, { CompanionControls } from "./ClimateControls.jsx";
 import { companionEntities, greeDemoCompanions } from "./companions.js";
 import {
   climateOptionLabel,
   demoClimateEntity,
   isRoomThermostat,
 } from "./climate.js";
-function currentValue(op, reading, attrs = {}) {
-  const num = (v) => (Number.isFinite(Number(v)) && v !== "" && v != null ? Number(v) : null);
-  const v =
-    op === "percentage"
-      ? num(attrs.percentage)
-      : op === "position"
-        ? num(attrs.current_position)
-        : op === "volume"
-          ? num(attrs.volume_level) === null
-            ? null
-            : Math.round(num(attrs.volume_level) * 100)
-          : op === "value"
-            ? num(reading?.state)
-            : op === "temperature"
-              ? num(attrs.temperature)
-              : null;
-  if (v !== null) return String(v);
-  if (op === "value") return String(num(attrs.min) ?? "");
-  return "";
+function DeviceSetting({ device, op, label, reading, disabled, onCommand }) {
+  const [draft, setDraft] = useState(null);
+  const attrs = reading.attributes;
+  const choice = optionOperation(op);
+  const options = operationOptions(op, attrs);
+  const mode = op === "mode" || op === "preset_mode";
+  const current = op === "option" || op === "value"
+    ? reading.state
+    : op === "position" ? attrs.current_position
+    : op === "volume" ? Number.isFinite(attrs.volume_level) ? Math.round(attrs.volume_level * 100) : null
+    : attrs[op];
+  const value = draft ?? (choice
+    ? options.includes(current) ? current : ""
+    : current != null && current !== "" && Number.isFinite(Number(current)) ? current : "");
+  const limits = op === "humidity" ? humidityLimits(attrs)
+    : op === "value" ? { min: attrs.min, max: attrs.max, step: attrs.step || 1 }
+    : { min: 0, max: 100, step: 1 };
+  const input = {
+    "aria-label": device.name + " " + label,
+    value, required: true, disabled, onChange: (e) => setDraft(e.target.value),
+  };
+  return (
+    <form className="device-value" onSubmit={(event) => {
+      event.preventDefault();
+      if (disabled || value === "") return;
+      onCommand(device, { operation: op, value: choice ? value : Number(value) });
+      setDraft(null);
+    }}>
+      <label>
+        {label}
+        {choice ? (
+          <select {...input}>
+            <option value="">Seçenek seç</option>
+            {options.map((o) => (
+              <option key={o} value={o}>{mode ? climateOptionLabel(o) : o}</option>
+            ))}
+          </select>
+        ) : (
+          <input type="number" {...limits} {...input} />
+        )}
+      </label>
+      <button className="primary-button" type="submit" disabled={disabled}
+        aria-label={device.name + " " + label + " uygula"}>
+        Uygula
+      </button>
+    </form>
+  );
 }
 function DeviceCard({
   device: d,
@@ -59,22 +91,17 @@ function DeviceCard({
   onRoom,
   registry,
   onCompanion,
+  onPair,
+  excluded,
 }) {
-  const reading = deviceReading(d, entities, live),
-    [value, setValue] = useState(null),
-    [option, setOption] = useState("");
-  const controls = OPERATIONS[d.type] || [],
-    e = live
-      ? entities[d.entityId]
-      : d.type === "climate"
-        ? demoClimateEntity(d)
-        : null,
-    attrs = reading.attributes;
-  const valueOp =
-    d.type === "climate" ? null : controls.find(([op]) => valueOperation(op));
-  // Start the number field from the device's current value, never a fixed 50:
-  // pressing "Uygula" unchanged must not move a cover or volume elsewhere.
-  const shownValue = value ?? currentValue(valueOp?.[0], reading, attrs);
+  const reading = deviceReading(d, entities, live);
+  const pending = !d.enabled && !d.entityId;
+  const air = ["fan", "humidifier"].includes(d.type);
+  const Glyph = d.type === "fan" ? Wind : d.type === "humidifier" ? Droplets : Radio;
+  const e = live ? entities[d.entityId] : d.type === "climate" ? demoClimateEntity(d) : null;
+  const controls = !d.enabled ? [] : (OPERATIONS[d.type] || [])
+    .filter(([op]) => supportsOperation(d.type, op, e));
+  const currentHumidity = reading.attributes.current_humidity;
   const icons = {
     on: Power,
     off: Power,
@@ -90,7 +117,7 @@ function DeviceCard({
     <article className="device-card">
       <div className="device-card-head">
         <span className="record-icon">
-          <Radio size={21} />
+          <Glyph size={21} />
         </span>
         <div>
           <h3>{d.name}</h3>
@@ -100,7 +127,8 @@ function DeviceCard({
                 ? "Vana / termostat"
                 : "Klima / bağımsız termostat"
               : DEVICE_TYPES[d.type]}{" "}
-            · {live ? "Canlı" : "Demo"}
+            · {pending ? "Eşleştirme bekliyor" : !d.enabled ? "Devre dışı" : live
+              ? reading.available ? "Canlı" : "Bağlantı yok" : "Demo"}
           </p>
         </div>
         <button
@@ -114,7 +142,14 @@ function DeviceCard({
           <Star size={19} />
         </button>
       </div>
-      <div
+      {pending ? (
+        <div className="pair-device">
+          <p className="small-note">Home Assistant’ta {d.type} varlığını seçerek bağlayabilirsin.</p>
+          <button className="secondary-button" onClick={() => onPair("devices", d)}>
+            <PlugZap size={16} /> Eşleştir
+          </button>
+        </div>
+      ) : <div
         className={
           "device-reading " + (!reading.available ? "unavailable" : "")
         }
@@ -129,10 +164,13 @@ function DeviceCard({
               : "Devre dışı"}
         </strong>
         {reading.unit && d.type !== "climate" && <span>{reading.unit}</span>}
-      </div>
-      {reading.updated && (
+        {reading.available && d.type === "humidifier" && Number.isFinite(currentHumidity) && (
+          <span>Ortam nemi %{currentHumidity}</span>
+        )}
+      </div>}
+      {reading.available && reading.updated && (
         <p className="small-note">
-          Son değişim: {new Date(reading.updated).toLocaleString("tr-TR")}
+          Son güncelleme {new Date(reading.updated).toLocaleString("tr-TR")}
         </p>
       )}
       <div className="device-controls">
@@ -144,11 +182,7 @@ function DeviceCard({
               <button
                 key={op}
                 className="secondary-button"
-                disabled={
-                  disabled ||
-                  !reading.available ||
-                  !supportsOperation(d.type, op, e)
-                }
+                disabled={disabled || !reading.available}
                 onClick={() => onCommand(d, { operation: op })}
               >
                 <Icon size={16} />
@@ -157,57 +191,28 @@ function DeviceCard({
             );
           })}
       </div>
-      {valueOp && supportsOperation(d.type, valueOp[0], live ? e : null) && (
-        <form
-          className="device-value"
-          onSubmit={(event) => {
-            event.preventDefault();
-            onCommand(d, {
-              operation: valueOp[0],
-              value: valueOp[0] === "option" ? option : Number(shownValue),
-            });
-            setValue(null);
-          }}
-        >
-          <label>
-            {valueOp[1]}
-            {valueOp[0] === "option" ? (
-              <select
-                aria-label={d.name + " seçeneği"}
-                value={option}
-                onChange={(e) => setOption(e.target.value)}
-                required
-                disabled={disabled || !reading.available}
-              >
-                <option value="">Seçenek seç</option>
-                {(attrs.options || []).map((o) => (
-                  <option key={o}>{o}</option>
-                ))}
-              </select>
-            ) : (
-              <input
-                aria-label={d.name + " " + valueOp[1]}
-                type="number"
-                value={shownValue}
-                onChange={(e) => setValue(e.target.value)}
-                min={valueOp[0] === "value" ? attrs.min : 0}
-                max={valueOp[0] === "value" ? attrs.max : 100}
-                step={valueOp[0] === "value" ? attrs.step || 1 : 1}
-                required
-                disabled={disabled || !reading.available}
-              />
-            )}
-          </label>
-          <button
-            className="primary-button"
-            type="submit"
-            disabled={disabled || !reading.available}
-          >
-            Uygula
-          </button>
-        </form>
+      {d.type !== "climate" && reading.available && controls
+        .filter(([op]) => valueOperation(op))
+        .map(([op, label]) => (
+          <DeviceSetting
+            key={[d.entityId, live, op].join(":")}
+            device={d}
+            op={op}
+            label={label}
+            reading={reading}
+            disabled={disabled}
+            onCommand={onCommand}
+          />
+        ))}
+      {live && air && reading.available && onCompanion && (
+        <CompanionControls
+          items={companionEntities(d.entityId, registry, entities)
+            .filter((item) => !excluded.has(item.entityId))}
+          disabled={disabled}
+          onCompanion={(item, action) => onCompanion(d, item, action)}
+        />
       )}
-      {d.type === "climate" && (
+      {d.enabled && d.type === "climate" && (
         <ClimateControls
           device={d}
           entity={e}
@@ -218,6 +223,7 @@ function DeviceCard({
           companions={
             live
               ? companionEntities(d.entityId, registry, entities)
+                .filter((item) => !excluded.has(item.entityId))
               : d.climateRole === "independent"
                 ? greeDemoCompanions(d.climateDemo?.features)
                 : []
@@ -227,7 +233,7 @@ function DeviceCard({
           }
         />
       )}
-      {isRoomThermostat(d, e) && (
+      {d.enabled && isRoomThermostat(d, e) && (
         <button
           className="text-button"
           disabled={!d.roomId}
@@ -251,6 +257,7 @@ export default function DevicePanel({
   onRoom,
   onAdd,
   onDiscover,
+  onPair,
   actions,
   registry,
   onCompanion,
@@ -260,12 +267,13 @@ export default function DevicePanel({
     [room, setRoom] = useState(""),
     [type, setType] = useState(""),
     [favorites, setFavorites] = useState(false);
+  const excluded = new Set(state.devices.filter((d) => !d.enabled && d.entityId).map((d) => d.entityId));
   const list = state.devices.filter(
     (d) =>
       (!room || d.roomId === room) &&
       (!type || d.type === type) &&
       (!favorites || d.favorite) &&
-      (d.name + " " + d.entityId)
+      (d.name + " " + d.entityId + " " + DEVICE_TYPES[d.type])
         .toLocaleLowerCase("tr")
         .includes(query.toLocaleLowerCase("tr")),
   );
@@ -343,6 +351,8 @@ export default function DevicePanel({
               onFavorite={onFavorite}
               onRoom={onRoom}
               registry={registry}
+              excluded={excluded}
+              onPair={onPair}
               onCompanion={onCompanion}
             />
             {actions(

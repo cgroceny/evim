@@ -18,6 +18,8 @@ export default function HomeAssistantReadings({ online, signedIn, onSignIn }) {
   const [refresh, setRefresh] = useState(0);
 
   useEffect(() => {
+    setResult(null);
+    setBusy(false);
     if (!online || !signedIn) return;
     let active = true;
     let pending = false;
@@ -76,7 +78,7 @@ export default function HomeAssistantReadings({ online, signedIn, onSignIn }) {
         <Activity size={22} aria-hidden="true" />
         <h2>Canlı sensör ve priz verileri</h2>
       </div>
-      <p>Home Assistant’tan gelen ölçümler ve cihaz durumları.</p>
+      <p>Bu bölüm yalnızca ölçümleri okur. Cihazları kontrol etmek için Entegrasyonlar’dan Home Assistant’a bağlan.</p>
       {message && <p className="small-note" role="status">{message}</p>}
       {connected && result.readings.length > 0 && (
         <ul className="ha-reading-list">

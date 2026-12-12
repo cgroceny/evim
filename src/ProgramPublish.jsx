@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { Upload, Download, RefreshCw, Pause, ExternalLink } from "lucide-react";
 import { Modal, download } from "./components.jsx";
 import {
+  automationId,
   deploymentPlan,
   isOwnedAutomation,
   programYaml,
@@ -38,19 +39,22 @@ export default function ProgramPublish({
     setError("");
     setMessage("");
     setPlan(null);
+    setPrior(null);
     try {
       if (!connected)
         throw new Error(
           "Programı hazırlamak için Home Assistant’a bağlanın. Cihaz eşleştirmeleri ve desteklenen işlemler kontrol edilecek.",
         );
-      const next = await deploymentPlan(state, program, entities, metadata),
-        old = await read(next.id);
-      if (old && !isOwnedAutomation(old, state, program))
+      // A disabled or unavailable device can block compilation. Keep the
+      // previously verified automation accessible for pausing in that case.
+      const id = await automationId(state, program);
+      const old = await read(id);
+      if (old && (old.id !== id || !isOwnedAutomation(old, state, program)))
         throw new Error(
           "Bu sunucu kaydı bu eve ait değil. Mevcut programın üzerine yazılmadı.",
         );
       setPrior(old);
-      setPlan(next);
+      setPlan(await deploymentPlan(state, program, entities, metadata));
     } catch (e) {
       setError(e.message || "Program hazırlanamadı.");
     } finally {
@@ -61,18 +65,21 @@ export default function ProgramPublish({
     prepare();
   }, []);
   async function publish(pauseOnly = false) {
-    if (!plan || busy) return;
+    if (busy || !connected || metadata.user?.is_admin === false ||
+        (pauseOnly ? !prior : !plan)) return;
     setBusy(true);
     setError("");
     setMessage("");
     try {
-      const current = await deploymentPlan(state, program, entities, metadata);
-      if (current.fingerprint !== plan.fingerprint)
+      const id = await automationId(state, program);
+      if (pauseOnly && prior.id !== id)
+        throw new Error("Program değişti. Önizlemeyi yenileyin.");
+      if (!pauseOnly && (await deploymentPlan(state, program, entities, metadata)).fingerprint !== plan.fingerprint)
         throw new Error(
           "Ev ayarları değişti. Aktarmadan önce önizlemeyi yenileyin.",
         );
-      const { saved, result } = await publishAutomation(
-        { state, program, plan, prior, pauseOnly, server },
+      const { result } = await publishAutomation(
+        { state, program, plan: plan || { id }, prior, pauseOnly, server },
         {
           read,
           write: (id, config) =>
@@ -87,7 +94,7 @@ export default function ProgramPublish({
             ),
           backup: (config) =>
             download(
-              "evim-otomasyon-onceki-" + plan.id + ".yaml",
+              "evim-otomasyon-onceki-" + id + ".yaml",
               programYaml(config),
               "text/yaml",
             ),
@@ -99,7 +106,7 @@ export default function ProgramPublish({
         e.written = true;
         throw e;
       }
-      setPrior(saved);
+      setPrior(null);
       setPlan(null);
       setMessage(
         result.enabled
@@ -184,18 +191,16 @@ export default function ProgramPublish({
               <Download size={16} />
               YAML indir
             </button>
-            {prior && (
-              <button
-                className="secondary-button"
-                disabled={busy}
-                onClick={() => publish(true)}
-              >
-                <Pause size={16} />
-                Sunucuda duraklat
-              </button>
-            )}
           </div>
         </>
+      )}
+      {prior && (
+        <button className="secondary-button"
+          disabled={busy || !connected || metadata.user?.is_admin === false}
+          onClick={() => publish(true)}>
+          <Pause size={16} />
+          Sunucuda duraklat
+        </button>
       )}
       <div className="editor-footer">
         <button className="secondary-button" disabled={busy} onClick={prepare}>

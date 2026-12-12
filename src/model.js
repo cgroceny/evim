@@ -1,4 +1,5 @@
-import { freshState, validateImport, validTime, hexToRgb } from "./core.js";
+import { freshState, validateImport, validTime } from "./core.js";
+import { lightCommand } from "./lights.js";
 import {
   DEVICE_TYPES,
   validateDeviceAction,
@@ -434,6 +435,9 @@ export function validateState(input) {
     unit: text(r.unit ?? "", 20, "Birim", true),
     demoState: text(r.demoState ?? "off", 80, "Örnek durum"),
     demoValue: text(r.demoValue ?? "0", 150, "Örnek değer", true),
+    ...(["fan", "humidifier"].includes(r.type) && r.demoMode
+      ? { demoMode: text(r.demoMode, 150, "Örnek mod") }
+      : {}),
     favorite: bool(r.favorite ?? false),
     notes: text(r.notes ?? "", 500, "Not", true),
   }));
@@ -476,7 +480,7 @@ export function validateState(input) {
     on: bool(r.on),
     brightness: num(r.brightness, 1, 100, "Parlaklık"),
     color: color(r.color),
-    kelvin: num(r.kelvin, 2000, 6500, "Beyaz tonu"),
+    kelvin: num(r.kelvin, 1000, 40000, "Beyaz tonu"),
     colorMode: one(r.colorMode, ["white", "color"], "Işık rengi"),
     enabled: bool(r.enabled),
     favorite: bool(r.favorite ?? false),
@@ -564,7 +568,7 @@ export function validateState(input) {
               on: bool(a.on),
               brightness: num(a.brightness, 1, 100, "Parlaklık"),
               color: color(a.color),
-              kelvin: num(a.kelvin, 2000, 6500, "Beyaz tonu"),
+              kelvin: num(a.kelvin, 1000, 40000, "Beyaz tonu"),
               colorMode: one(a.colorMode, ["white", "color"], "Işık rengi"),
             }
           : type === "room"
@@ -853,7 +857,7 @@ export function applyScene(state, scene, { simulateDevices = true } = {}) {
       s.devices = s.devices.map((d) =>
         d.id === a.targetId ? applyDeviceAction(d, a) : d,
       );
-    if (a.type === "notify")
+    if (a.type === "notify" && simulateDevices)
       s.events = [
         {
           time: Date.now(),
@@ -863,7 +867,9 @@ export function applyScene(state, scene, { simulateDevices = true } = {}) {
       ].slice(0, 60);
     if (a.type === "mode") s = applyMode(s, a.targetId);
     if (a.type === "room") s = applyRoomTarget(s, a.targetId, a.temperature);
-    if (a.type === "light")
+    if (a.type === "light") {
+      const light = s.lights.find((l) => l.id === a.targetId);
+      if (!light?.enabled) throw new Error((light?.name || "Lamba") + " devre dışı.");
       s.lights = s.lights.map((l) =>
         l.id === a.targetId
           ? {
@@ -876,6 +882,7 @@ export function applyScene(state, scene, { simulateDevices = true } = {}) {
             }
           : l,
       );
+    }
   }
   return s;
 }
@@ -930,15 +937,21 @@ export function liveCommands(
         d.enabled,
     );
     if (!devices.length) throw new Error(r.name + ": atanmış etkin vana yok.");
+    if (services && !services.climate?.set_temperature)
+      throw new Error("Home Assistant sıcaklık ayarı sunmuyor.");
     for (const d of devices) {
+      const e = entities[d.entityId];
       if (
         !d.entityId ||
-        !entities[d.entityId] ||
-        ["unavailable", "unknown"].includes(entities[d.entityId].state)
+        !e ||
+        (e.entity_id && e.entity_id !== d.entityId) ||
+        ["unavailable", "unknown"].includes(e.state)
       )
         throw new Error(
           d.name + ": erişilebilir bir Home Assistant varlığı eşleştirin.",
         );
+      if (e.attributes?.supported_features != null && !(e.attributes.supported_features & 1))
+        throw new Error(d.name + " tek hedef sıcaklık ayarını desteklemiyor.");
       // Same unit conversion, limits and step rounding as a direct device
       // command, so a room program and a device step send the same value.
       let target;
@@ -971,6 +984,7 @@ export function liveCommands(
       const m = state.modes.find((x) => x.id === a.targetId);
       if (!m) throw new Error("Mod bulunamadı.");
       if (!state.rooms.length) throw new Error("Oda yok.");
+      const start = plans.length;
       state.rooms
         .filter((r) =>
           state.devices.some(
@@ -983,47 +997,15 @@ export function liveCommands(
         .forEach((r) =>
           thermostat(r, Math.min(r.max, Math.max(r.min, m.target))),
         );
+      if (plans.length === start) throw new Error("Ev modu için çalıştırılacak adım yok. Etkin bir vana eşleştirin.");
     } else if (a.type === "room") {
       const r = state.rooms.find((x) => x.id === a.targetId);
       if (!r) throw new Error("Oda bulunamadı.");
       thermostat(r, a.temperature);
-    } else {
-      const l = state.lights.find((l) => l.id === a.targetId);
-      if (
-        !l?.enabled ||
-        !l.entityId ||
-        !entities[l.entityId] ||
-        ["unavailable", "unknown"].includes(entities[l.entityId].state)
-      )
-        throw new Error(
-          (l?.name || "Lamba") +
-            ": erişilebilir bir Home Assistant varlığı eşleştirin.",
-        );
-      const attrs = entities[l.entityId].attributes,
-        modes = attrs.supported_color_modes || [],
-        data = {};
-      if (a.on) {
-        if (modes.some((m) => m !== "onoff"))
-          data.brightness_pct = a.brightness;
-        if (a.colorMode === "color") {
-          if (
-            !modes.some((m) => ["rgb", "rgbw", "rgbww", "hs", "xy"].includes(m))
-          )
-            throw new Error(l.name + ": renk desteklenmiyor.");
-          data.rgb_color = hexToRgb(a.color);
-        } else if (modes.includes("color_temp"))
-          data.color_temp_kelvin = Math.min(
-            attrs.max_color_temp_kelvin ?? 6500,
-            Math.max(attrs.min_color_temp_kelvin ?? 2000, a.kelvin),
-          );
-      }
-      plans.push([
-        "light",
-        a.on ? "turn_on" : "turn_off",
-        data,
-        { entity_id: l.entityId },
-      ]);
-    }
+    } else if (a.type === "light") {
+      const light = state.lights.find((l) => l.id === a.targetId);
+      plans.push(lightCommand(light, a, entities[light?.entityId], services));
+    } else throw new Error("Bilinmeyen senaryo adımı.");
   }
   if (!plans.length) throw new Error("Çalıştırılacak adım yok.");
   return plans;

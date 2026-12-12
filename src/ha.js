@@ -6,17 +6,30 @@ import {
 } from "home-assistant-js-websocket";
 import { safeHassUrl } from "./core.js";
 const TOKEN_KEY = "evim.ha.session";
+const OWNER_KEY = "evim.ha.owner";
 const URL_KEY = "evim.ha.url";
 export const rememberedUrl = () => localStorage.getItem(URL_KEY) || "";
 export const hasSession = () => !!sessionStorage.getItem(TOKEN_KEY);
 export const isCallback = () =>
   new URLSearchParams(location.search).has("auth_callback");
-let current;
-export async function connectHomeAssistant(rawUrl, onEntities, onStatus) {
+let current, generation = 0;
+// Never inherit a previous account's WebSocket session (including an OAuth return).
+export function canResumeHomeAssistant(accountId) {
+  const key = accountId || "guest";
+  return sessionStorage.getItem(OWNER_KEY) === key && (isCallback() || hasSession());
+}
+export async function connectHomeAssistant(rawUrl, onEntities, onStatus, accountId) {
   const hassUrl = safeHassUrl(
     rawUrl || rememberedUrl(),
     location.protocol === "https:",
   );
+  const owner = accountId || "guest";
+  if (sessionStorage.getItem(OWNER_KEY) !== owner) {
+    if (isCallback()) throw new Error("Home Assistant bağlantısını bu hesapta yeniden başlatın.");
+    sessionStorage.removeItem(TOKEN_KEY);
+  }
+  const attempt = ++generation;
+  sessionStorage.setItem(OWNER_KEY, owner);
   localStorage.setItem(URL_KEY, hassUrl);
   onStatus("connecting");
   const auth = await getAuth({
@@ -24,10 +37,11 @@ export async function connectHomeAssistant(rawUrl, onEntities, onStatus) {
     clientId: location.origin + "/",
     redirectUrl: location.origin + "/",
     limitHassInstance: true,
-    saveTokens: (tokens) =>
-      tokens
-        ? sessionStorage.setItem(TOKEN_KEY, JSON.stringify(tokens))
-        : sessionStorage.removeItem(TOKEN_KEY),
+    saveTokens: (tokens) => {
+      if (attempt !== generation) return;
+      if (tokens) sessionStorage.setItem(TOKEN_KEY, JSON.stringify(tokens));
+      else sessionStorage.removeItem(TOKEN_KEY);
+    },
     loadTokens: async () => {
       try {
         return (
@@ -38,11 +52,16 @@ export async function connectHomeAssistant(rawUrl, onEntities, onStatus) {
       }
     },
   });
+  if (attempt !== generation) throw new Error("Bağlantı isteği iptal edildi.");
   const connection = await createConnection({
     auth,
     setupRetry: 0,
     connectTimeout: 12000,
   });
+  if (attempt !== generation) {
+    connection.close();
+    throw new Error("Bağlantı isteği iptal edildi.");
+  }
   current?.connection.close();
   current = { connection, auth };
   const reportStatus = (status) => {
@@ -59,7 +78,7 @@ export async function connectHomeAssistant(rawUrl, onEntities, onStatus) {
     if (current?.connection === connection) onEntities(entities);
   });
   onStatus("connected");
-  history.replaceState({}, "", location.pathname);
+  if (isCallback()) history.replaceState({}, "", location.pathname + location.hash);
   return current;
 }
 export async function command(domain, service, data = {}, target) {
@@ -86,9 +105,11 @@ export async function command(domain, service, data = {}, target) {
   }
 }
 export async function disconnectHomeAssistant() {
+  generation++;
   const saved = current;
   current = undefined;
   sessionStorage.removeItem(TOKEN_KEY);
+  sessionStorage.removeItem(OWNER_KEY);
   saved?.connection.close();
   if (saved) await saved.auth.revoke();
 }
@@ -156,17 +177,24 @@ export async function loadMetadata() {
     };
   return data;
 }
+export function automationUrl(auth, path) {
+  if (!/^config\/automation\/config\/evim_[a-f0-9]{32}$/.test(path))
+    throw new Error("Geçersiz otomasyon yolu.");
+  // The websocket library exposes the authenticated origin on Auth.data.
+  return safeHassUrl(auth.data?.hassUrl || "", true) + "/api/" + path;
+}
 export async function haRequest(path, method = "GET", body) {
   const session = current;
   if (!session?.connection.connected)
     throw new Error("Home Assistant bağlantısı yok.");
-  if (!/^config\/automation\/config\/evim_[a-f0-9]{32}$/.test(path))
-    throw new Error("Geçersiz otomasyon yolu.");
+  const url = automationUrl(session.auth, path);
   if (session.auth.expired) await session.auth.refreshAccessToken();
+  if (session !== current || !session.connection.connected)
+    throw new Error("Home Assistant oturumu değişti. Tekrar bağlanın.");
   const controller = new AbortController(),
     timer = setTimeout(() => controller.abort(), 20000);
   try {
-    const response = await fetch(session.auth.hassUrl + "/api/" + path, {
+    const response = await fetch(url, {
       method,
       headers: {
         Authorization: "Bearer " + session.auth.accessToken,

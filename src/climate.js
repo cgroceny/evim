@@ -78,7 +78,7 @@ export const climateOptionLabel = (value) =>
   })[value] || value;
 
 export const toCelsius = (value, unit) =>
-  unit === "°F" ? ((value - 32) * 5) / 9 : value;
+  !Number.isFinite(value) ? null : unit === "°F" ? ((value - 32) * 5) / 9 : value;
 export function climateTemperature(entity, fallbackUnit) {
   const a = entity?.attributes || {},
     unit = a.temperature_unit || fallbackUnit;

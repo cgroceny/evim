@@ -95,8 +95,11 @@ export function compileProgram(state, p, entities, metadata = {}) {
     initial_state: p.enabled,
   };
 }
+export async function automationId(state, p) {
+  return "evim_" + (await digest(state.id + ":" + p.id)).slice(0, 32);
+}
 export async function deploymentPlan(state, p, entities, metadata) {
-  const id = "evim_" + (await digest(state.id + ":" + p.id)).slice(0, 32);
+  const id = await automationId(state, p);
   const config = { id, ...compileProgram(state, p, entities, metadata) };
   return { id, config, fingerprint: await digest(canonical(config)) };
 }
@@ -182,7 +185,7 @@ export async function publishAutomation(
         enabled: !!config.initial_state,
         deployment: { id: plan.id, server, fingerprint, syncedAt: Date.now() },
         needsPublish:
-          canonical({ ...plan.config, initial_state: config.initial_state }) !==
+          !plan.config || canonical({ ...plan.config, initial_state: config.initial_state }) !==
           canonical(config),
       },
     };

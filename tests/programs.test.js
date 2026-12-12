@@ -133,6 +133,20 @@ function adapter(initial, id) {
     },
   };
 }
+
+test("An offline target cannot prevent pausing a verified server copy", async () => {
+  const f = setup();
+  const original = await deploymentPlan(f.state, f.program, f.entities, f.metadata);
+  const io = adapter(original.config, original.id);
+  f.state.devices.at(-1).enabled = false;
+  await assert.rejects(deploymentPlan(f.state, f.program, f.entities, f.metadata));
+  const { saved, result } = await publishAutomation({
+    ...f, plan: { id: original.id }, prior: original.config, pauseOnly: true, server: "https://ha.example",
+  }, io);
+  assert.equal(saved.initial_state, false);
+  assert.deepEqual(saved.actions, original.config.actions);
+  assert.equal(result.needsPublish, true);
+});
 test("Publishing verifies saved configuration and activation; pausing persists across restarts", async () => {
   const f = setup(),
     plan = await deploymentPlan(f.state, f.program, f.entities, f.metadata),

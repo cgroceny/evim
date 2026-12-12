@@ -1,4 +1,11 @@
-import React, { useEffect, useState, useRef } from "react";
+import React, {
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useState,
+  useRef,
+} from "react";
+import { mergeLightPatch } from "./lights.js";
 import { createRoot } from "react-dom/client";
 import {
   Home,
@@ -398,41 +405,66 @@ function RoomCard({ room, onTarget, onOpen, disabled, live }) {
     </article>
   );
 }
-function LightCard({ light, onChange, disabled }) {
-  const [level, setLevel] = useState(light.brightness);
-  const [tone, setTone] = useState(light.kelvin);
-  useEffect(() => setLevel(light.brightness), [light.brightness]);
-  useEffect(() => setTone(light.kelvin), [light.kelvin]);
-  // Sliders commit shortly after the last change, whatever moved them (mouse,
-  // touch, any key). If the lamp did not take the value (command failed or
-  // the lamp is disabled), the slider returns to the lamp's real state.
-  const latest = useRef(light);
-  latest.current = light;
-  const timers = useRef({});
-  useEffect(() => () => Object.values(timers.current).forEach(clearTimeout), []);
-  const schedule = (key, patch) => {
-    clearTimeout(timers.current[key]);
-    clearTimeout(timers.current[key + "-sync"]);
-    timers.current[key] = setTimeout(() => {
-      onChange(light.id, patch);
-      timers.current[key + "-sync"] = setTimeout(() => {
-        if (key === "level") setLevel(latest.current.brightness);
-        else setTone(latest.current.kelvin);
-      }, 4000);
-    }, 350);
-  };
-  const colors = [
-    "#f4ce8a",
-    "#fff1d4",
-    "#d4e6ff",
-    "#8e7dff",
-    "#ef9abc",
-    "#88c9ae",
-  ];
+const lightSwatches = [
+  ["Sıcak beyaz", "#f4ce8a", 2700],
+  ["Doğal beyaz", "#fff1d4", 4000],
+  ["Soğuk beyaz", "#d4e6ff", 6000],
+  ["Mor", "#8e7dff"],
+  ["Pembe", "#ef9abc"],
+  ["Yeşil", "#88c9ae"],
+];
+
+function LightCard({ light, onChange, disabled, onPair }) {
+  const [draft, setDraft] = useState(null);
+  const locked = disabled || !light.available;
+  const pending = !light.enabled && !light.entityId;
+
+  // A queued edit belongs to this exact binding and power state. Drop it
+  // before a timer can turn an externally switched-off lamp back on.
+  useLayoutEffect(() => {
+    setDraft(null);
+  }, [light.id, light.entityId, light.live, light.on, light.colorMode, locked]);
+
+  const flush = useEffectEvent((patch) => {
+    setDraft(null);
+    if (!locked) onChange(light.id, patch);
+  });
+  useLayoutEffect(() => {
+    if (!draft) return;
+    const timer = setTimeout(() => flush(draft), 350);
+    return () => clearTimeout(timer);
+  }, [draft]);
+
+  function schedule(patch) {
+    setDraft((previous) => mergeLightPatch(previous, { on: true, ...patch }));
+  }
+  function send(patch) {
+    setDraft(null);
+    if (!locked) onChange(light.id, mergeLightPatch(draft, patch));
+  }
+  const level = draft?.brightness ?? light.brightness;
+  const tone = draft?.kelvin ?? light.kelvin;
+  const mode = draft?.colorMode ?? light.colorMode;
+  const color = draft?.color ?? light.color;
+  const tint =
+    mode === "white" && tone != null
+      ? lightSwatches[tone < 3400 ? 0 : tone < 5000 ? 1 : 2][1]
+      : color;
+  const lit = light.available && light.on;
+  const status = pending
+    ? "Eşleştirme bekliyor"
+    : !light.enabled
+      ? "Devre dışı"
+      : !light.available
+        ? "Erişilemiyor"
+        : light.live
+          ? "Canlı"
+          : "Demo";
+
   return (
     <article
-      className={"light-card " + (light.on ? "lit" : "")}
-      style={{ "--lamp-color": light.color }}
+      className={"light-card " + (lit ? "lit" : "")}
+      style={{ "--lamp-color": tint || "#fff1d4" }}
     >
       <div className="light-card-head">
         <span className="light-glyph">
@@ -440,109 +472,116 @@ function LightCard({ light, onChange, disabled }) {
         </span>
         <div>
           <h3>{light.name}</h3>
-          <p>
-            {light.room}
-            {!light.available ? " · Bağlantı yok" : ""}
-          </p>
+          <p>{[light.room, status].filter(Boolean).join(" · ")}</p>
         </div>
-        <Toggle
-          checked={light.on}
-          disabled={disabled}
-          label={`${light.name} aç/kapat`}
-          onChange={(on) => onChange(light.id, { on })}
-        />
+        {light.available && (
+          <Toggle
+            checked={lit}
+            disabled={locked}
+            label={light.name + " aç/kapat"}
+            onChange={(on) => send({ on })}
+          />
+        )}
       </div>
-      <div className="range-label">
-        <label htmlFor={"brightness-" + light.id}>Parlaklık</label>
-        <strong>%{Math.round(level)}</strong>
-      </div>
-      <input
-        id={"brightness-" + light.id}
-        type="range"
-        min="1"
-        max="100"
-        value={level}
-        disabled={disabled || !light.brightnessSupported}
-        onChange={(e) => {
-          const v = +e.target.value;
-          setLevel(v);
-          schedule("level", { brightness: v, on: true });
-        }}
-      />
-      <div className="swatches" aria-label={`${light.name} renkleri`}>
-        {colors.map((c, i) => (
-          <button
-            key={c}
-            aria-label={`${light.name}: ${["Sıcak beyaz", "Doğal beyaz", "Soğuk beyaz", "Mor", "Pembe", "Yeşil"][i]}`}
-            title={
-              [
-                "Sıcak beyaz",
-                "Doğal beyaz",
-                "Soğuk beyaz",
-                "Mor",
-                "Pembe",
-                "Yeşil",
-              ][i]
-            }
-            style={{ background: c }}
-            disabled={
-              disabled || (i < 3 ? !light.tempSupported : !light.colorSupported)
-            }
-            className={light.color === c ? "selected" : ""}
-            onClick={() =>
-              onChange(
-                light.id,
-                i < 3
-                  ? {
-                      kelvin: [2700, 4000, 6000][i],
-                      color: c,
-                      white: true,
-                      on: true,
-                    }
-                  : { color: c, on: true },
-              )
-            }
-          >
-            {light.color === c && <Check size={15} />}
-          </button>
-        ))}
-        <label
-          className={
-            "custom-color " + (!light.colorSupported ? "disabled" : "")
-          }
-          title="Özel renk"
+      {pending && onPair && (
+        <button
+          className="secondary-button"
+          aria-label={light.name + " · Eşleştir"}
+          onClick={onPair}
         >
-          <Plus size={17} />
+          <PlugZap size={16} />
+          Eşleştir
+        </button>
+      )}
+      {light.available && light.brightnessSupported && (
+        <>
+          <div className="range-label">
+            <label htmlFor={"brightness-" + light.id}>Parlaklık</label>
+            <strong>{level == null ? "—" : "%" + Math.round(level)}</strong>
+          </div>
           <input
-            type="color"
-            aria-label={`${light.name} özel renk`}
-            value={light.color}
-            disabled={disabled || !light.colorSupported}
+            id={"brightness-" + light.id}
+            aria-label={light.name + " parlaklık"}
+            aria-valuetext={level == null ? "Bilinmiyor" : "%" + Math.round(level)}
+            type="range"
+            min="1"
+            max="100"
+            value={level ?? 50}
+            disabled={locked}
+            onChange={(e) => schedule({ brightness: +e.target.value })}
+          />
+        </>
+      )}
+      {light.available && (light.tempSupported || light.colorSupported) && (
+        <div className="swatches" aria-label={light.name + " renkleri"}>
+          {lightSwatches.map(([label, hex, kelvin]) => {
+            if (kelvin ? !light.tempSupported : !light.colorSupported) return null;
+            const target = kelvin
+              ? Math.min(light.maxKelvin, Math.max(light.minKelvin, kelvin))
+              : null;
+            const selected = kelvin
+              ? mode === "white" && tone === target
+              : mode === "color" && color === hex;
+            return (
+              <button
+                key={hex}
+                aria-label={light.name + " · " + label}
+                aria-pressed={selected}
+                title={label}
+                style={{ background: hex }}
+                disabled={locked}
+                className={selected ? "selected" : ""}
+                onClick={() =>
+                  send(
+                    kelvin
+                      ? { on: true, colorMode: "white", kelvin: target }
+                      : { on: true, colorMode: "color", color: hex },
+                  )
+                }
+              >
+                {selected && <Check size={15} />}
+              </button>
+            );
+          })}
+          {light.colorSupported && (
+            <label className="custom-color" title="Özel renk">
+              <Plus size={17} />
+              <input
+                type="color"
+                aria-label={light.name + " özel renk"}
+                value={color || "#ffffff"}
+                disabled={locked}
+                onChange={(e) =>
+                  schedule({ colorMode: "color", color: e.target.value })
+                }
+              />
+            </label>
+          )}
+        </div>
+      )}
+      {light.available && light.tempSupported && (
+        <>
+          <div className="range-label tone-label">
+            <label htmlFor={"tone-" + light.id}>Beyaz tonu</label>
+            <span>{tone == null ? "—" : tone + " K"}</span>
+          </div>
+          <input
+            id={"tone-" + light.id}
+            aria-label={light.name + " beyaz tonu"}
+            aria-valuetext={tone == null ? "Bilinmiyor" : tone + " K"}
+            className="tone-range"
+            type="range"
+            min={light.minKelvin}
+            max={light.maxKelvin}
+            step="1"
+            value={tone ?? Math.round((light.minKelvin + light.maxKelvin) / 2)}
+            disabled={locked}
             onChange={(e) =>
-              onChange(light.id, { color: e.target.value, on: true })
+              schedule({ colorMode: "white", kelvin: +e.target.value })
             }
           />
-        </label>
-      </div>
-      <div className="range-label tone-label">
-        <label htmlFor={"tone-" + light.id}>Beyaz tonu</label>
-        <span>{tone} K</span>
-      </div>
-      <input
-        id={"tone-" + light.id}
-        className="tone-range"
-        type="range"
-        min={light.minKelvin || 2500}
-        max={light.maxKelvin || 6500}
-        step="100"
-        value={tone}
-        disabled={disabled || !light.tempSupported}
-        onChange={(e) => {
-          const v = +e.target.value;
-          setTone(v);
-          schedule("tone", { kelvin: v, white: true, on: true });
-        }}
-      />
+        </>
+      )}
     </article>
   );
 }

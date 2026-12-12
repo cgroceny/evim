@@ -193,6 +193,16 @@ export function cloudService(repo, secret) {
       }
       let current = rec;
       return retrying(async () => {
+        // A concurrent sign-in can change only the sessions. Never carry an
+        // earlier password check across a credential change or revocation.
+        if (
+          !current ||
+          current.value.id !== rec.value.id ||
+          current.value.version !== rec.value.version ||
+          current.value.password?.salt !== rec.value.password.salt ||
+          !equals(candidate.hash, current.value.password?.hash)
+        )
+          fail(401, "Hesap güvenliği değişti. Yeniden giriş yapın.");
         try {
           return await issue(current.value, current.etag);
         } catch (e) {
@@ -290,7 +300,17 @@ export function cloudService(repo, secret) {
           ? { accessCode: null }
           : {}),
       };
-      return { ...(await issue(a, rec.etag)), recoveryCode, accessCode: access?.code };
+      // Closing other sessions does not reauthenticate this device. Code-only
+      // accounts also remain bounded by the current code after a key renewal.
+      const maxExpires = Math.min(
+        body.mode === "sessions" ? rec.claim.expires : Infinity,
+        a.password ? Infinity : a.accessCode.expiresAt,
+      );
+      return {
+        ...(await issue(a, rec.etag, maxExpires)),
+        recoveryCode,
+        accessCode: access?.code,
+      };
     },
     async logout(token) {
       // Re-authenticate on every attempt so a 409 retry uses the fresh record.

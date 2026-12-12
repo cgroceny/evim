@@ -7,6 +7,7 @@ import {
   powerWatts,
   summarizeStatistics,
   estimatedCost,
+  canExportEnergy,
   energyCsv,
 } from "../src/energy.js";
 
@@ -93,6 +94,14 @@ test("Power and energy units cannot be mixed; blank and unavailable power stay u
   assert.equal(powerWatts(e("0")), 0);
   assert.equal(powerWatts(e("")), null);
   assert.equal(powerWatts(e("unavailable")), null);
+});
+test("CSV remains available for submeter-only reports and zero readings", () => {
+  const meter = (change) => summarizeStatistics([{ start: 0, end: 5, change }], 0, 10);
+  assert.equal(canExportEnergy(undefined), false);
+  assert.equal(canExportEnergy({ main: meter(null) }), false);
+  assert.equal(canExportEnergy({ plug: meter(0) }), true);
+  assert.equal(canExportEnergy({ main: meter(null), plug: meter(1.5) }), true);
+  assert.match(energyCsv({ plug: meter(1.5) }, { plug: "Priz" }), /"Priz";.*;"1,5"/);
 });
 test("CSV keeps numeric values but neutralizes spreadsheet formulas in sensor names", () => {
   const csv = energyCsv(

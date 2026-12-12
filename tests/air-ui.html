@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="tr"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>evim · Yerel cihaz testi</title></head>
+<body>
+  <div id="root"></div>
+  <script type="module">
+    if (location.search === "?mobile") {
+      document.querySelector("#root").innerHTML =
+        '<iframe title="Mobil test" width="375" height="790" src="./air-ui.html"></iframe>';
+    } else await import("./air-ui.jsx");
+  </script>
+</body></html>

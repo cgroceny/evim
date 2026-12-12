@@ -1,6 +1,6 @@
-# evim v3.2 — ev kontrolü, klima, enerji ve kişisel erişim kodu
+# evim v3.3 — ev kontrolü, hava kalitesi, aydınlatma ve enerji
 
-Yayın: https://home.cemgocen.com · Yedek adres: https://evim-control.vercel.app · Güncelleme: 1 Kasım 2026.
+Yayın: https://home.cemgocen.com · Yedek adres: https://evim-control.vercel.app · Güncelleme: 13 Aralık 2026.
 Vercel projesi: evim-control.
 
 ## Başlangıç
@@ -35,7 +35,8 @@ Oda, cihaz, lamba, mod, senaryo ve programlar eklenebilir, düzenlenebilir, kopy
 | light | Aç/kapat, desteklenen parlaklık, renk ve beyaz tonu |
 | sensor, binary_sensor | Ölçüm/durum gösterimi |
 | switch, input_boolean | Aç/kapat |
-| fan | Aç/kapat ve destekleniyorsa hız |
+| fan | Fan ve hava temizleyici için desteklenen güç, hız ve hazır modlar |
+| humidifier | Aç/kapat, ölçülen nem, desteklenen hedef nem aralığı, adımı ve çalışma modları |
 | cover | Desteklenen aç/kapat/durdur/konum |
 | media_player | Desteklenen oynat/duraklat/durdur/ses |
 | scene, script, button | Çalıştır/bas |
@@ -43,6 +44,15 @@ Oda, cihaz, lamba, mod, senaryo ve programlar eklenebilir, düzenlenebilir, kopy
 | select, input_select | Sunucunun sunduğu seçenekler |
 
 Desteklenmeyen işlevler Home Assistant'ın kendi arayüzünde yönetilir. Wi-Fi bağlantısı veya marka tek başına uyumluluk garantisi değildir. Gree, ZHA, MQTT/Zigbee2MQTT, Shelly, Tapo/Kasa, Matter, Tuya, Xiaomi ve ESPHome için resmi rehber bağlantıları vardır; tam cihaz modeli ayrıca kontrol edilmelidir.
+
+### Xiaomi hava cihazları ve Tapo aydınlatma
+
+**Entegrasyonlar → Eşleştirme bekleyenler** bölümündeki cihazların kontrolleri kapalıdır. Home Assistant’a bağlandığında ilgili varlığın altında bekleyen kaydı seçip **Eşleştir** düğmesine dokun. Odayı seç, kimliği kontrol et ve hazır olduğunda **Kontrollere dahil et** seçeneğini açıp kaydet. Yeni kayıt oluşturmak için kullanılan içe aktarma kutusunu bu sırada boş bırak. Bir kimlik yalnızca bir kayda bağlanabilir.
+
+- [Xiaomi Home](https://github.com/XiaoMi/ha_xiaomi_home) üzerinden aynı bölgeyi ve evi seç. Uyumlu hava temizleyicilerin fan hızları ve hazır modları, nemlendiricilerin hedef nem ve modları Home Assistant’ın bildirdiği özelliklerle sınırlıdır. Ölçülen nem ve hedef nem ayrı gösterilir. PM2.5 veya filtre ömrü gibi ek sensörler aynı fiziksel cihaz kimliğine bağlıysa cihaz kartında görünür.
+- [TP-Link Smart Home](https://www.home-assistant.io/integrations/tplink/) üzerinden her lambayı ayrı bir light varlığı ile eşleştir. Tapo uygulamasında benzersiz adlar seç. Tek başına açma ve parlaklık komutları rengi değiştirmez. Desteklenen renkler ve Kelvin aralığı modelden okunur.
+
+Bu kontroller Home Assistant’ın doğrudan bağlantısını kullanır. Sunucudaki salt okunur sensör ve priz bağlantısı tek başına cihazları çalıştırmaz.
 
 ### Gree+ klima
 

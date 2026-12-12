@@ -61,7 +61,8 @@ import {
   download,
   RoomArt,
 } from "./components.jsx";
-import { formatTemp, available, rgbToHex, DAYS } from "./core.js";
+import { formatTemp, available, DAYS } from "./core.js";
+import { lightView } from "./lights.js";
 import {
   KEY,
   LABELS,
@@ -89,8 +90,8 @@ import HomeAssistantReadings from "./HomeAssistantReadings.jsx";
 import IntegrationsPage, { SetupChecklist } from "./IntegrationsPage.jsx";
 import ProgramPublish from "./ProgramPublish.jsx";
 import HelpPage, { HealthPage, InstallCard } from "./HelpPage.jsx";
-import { DEVICE_TYPES, applyDeviceAction, temperatureC } from "./devices.js";
-import { isRoomThermostat } from "./climate.js";
+import { DEVICE_TYPES, applyDeviceAction, temperatureC, roomHumidity } from "./devices.js";
+import { isRoomThermostat, toCelsius } from "./climate.js";
 import { applyRoomTarget } from "./model.js";
 import { triggerLabel } from "./programs.js";
 import { useAppLifecycle } from "./lifecycle.js";
@@ -103,7 +104,7 @@ import {
   disconnectHomeAssistant,
   command,
   rememberedUrl,
-  hasSession,
+  canResumeHomeAssistant,
   isCallback,
   connectionError,
   loadMetadata,
@@ -460,28 +461,39 @@ export default function App() {
   }
   async function enterCloud(auth) {
     const result = requireUser(await api("state"));
-    userRef.current = result.user;
-    setUser(result.user);
-    setConflict(false);
-    setSyncError("");
+    if (auth?.user?.id && auth.user.id !== result.user.id)
+      throw new Error("Hesap değişti. Tekrar giriş yapın.");
+    const switching = userRef.current && result.user.id !== userRef.current.id;
     let cached;
     try {
       cached = JSON.parse(
         localStorage.getItem(KEY + ".account." + result.user.id) || "null",
       );
     } catch {}
+    // Validate before changing cache ownership. An expired session can still
+    // have a private draft open when someone signs in with a different account.
+    const next = cached?.dirty ? validateState(cached.state)
+      : result.state ? validateState(result.state)
+      : switching ? loadLocal() : dataRef.current;
+    if (switching || (!userRef.current && live)) {
+      await disconnect();
+      setEditor(null);
+      setRecovery(null);
+      setPendingImport(null);
+    }
+    userRef.current = result.user;
+    setUser(result.user);
+    setConflict(false);
+    setSyncError("");
     if (cached?.dirty) {
-      const local = validateState(cached.state);
-      replace(local, cached.revision, true);
+      replace(next, cached.revision, true);
       if (cached.revision !== result.revision) {
         setConflict(true);
         setSyncError(
           "Başka bir cihazda yeni değişiklikler var. Yerel taslak korunuyor.",
         );
       }
-    } else if (result.state)
-      replace(validateState(result.state), result.revision);
-    else replace(dataRef.current, null, true);
+    } else replace(next, result.revision, !result.state);
     setCloudReady(true);
     setModal(null);
     if (auth?.recoveryCode)
@@ -518,23 +530,29 @@ export default function App() {
       .catch((e) => {
         if (e.status !== 401) setSyncError(e.message);
       })
-      .finally(() => setCloudReady(true));
-    if (isCallback() || hasSession()) {
-      setLive(true);
-      connectHomeAssistant(rememberedUrl(), setEntities, setHaStatus).catch(
-        (e) => {
-          setHaStatus("disconnected");
-          setHaError(connectionError(e));
-        },
-      );
-    }
+      .finally(() => {
+        setCloudReady(true);
+        const accountId = userRef.current?.id;
+        if (canResumeHomeAssistant(accountId)) {
+          setLive(true);
+          connectHomeAssistant(rememberedUrl(), setEntities, setHaStatus, accountId)
+            .catch((e) => {
+              setHaStatus("disconnected");
+              setHaError(connectionError(e));
+            });
+        } else if (isCallback()) {
+          history.replaceState({}, "", location.pathname + location.hash);
+          notify("Hesap değişti. Home Assistant bağlantısını yeniden başlatın.", true);
+        }
+      });
   }, []);
   useEffect(() => {
     if (!user || !dirty || syncBusy || conflict || !cloudReady || !online)
       return;
     const timer = setTimeout(
       async () => {
-        const snapshot = dataRef.current,
+        const owner = userRef.current,
+          snapshot = dataRef.current,
           base = revRef.current;
         setSyncBusy(true);
         setSyncError("");
@@ -542,8 +560,9 @@ export default function App() {
           const r = await api("state", "PUT", {
             state: snapshot,
             revision: base,
-            accountId: userRef.current.id,
+            accountId: owner.id,
           });
+          if (userRef.current !== owner || revRef.current !== base) return;
           revRef.current = r.revision;
           setRevision(r.revision);
           const stillDirty = dataRef.current !== snapshot;
@@ -553,6 +572,7 @@ export default function App() {
           retryCount.current = 0;
           retryAt.current = 0;
         } catch (e) {
+          if (userRef.current !== owner || revRef.current !== base) return;
           setSyncError(e.message);
           if (e.status === 401) sessionLost();
           else if (e.status === 409) await settleConflict(snapshot);
@@ -573,7 +593,12 @@ export default function App() {
   // The session expired (7 days) or was closed from another device. Keep the
   // draft in this browser and ask for a new sign-in; enterCloud restores it.
   function sessionLost() {
-    cache(dataRef.current, true, revRef.current);
+    cache(dataRef.current, dirtyRef.current, revRef.current);
+    if (live) {
+      disconnectHomeAssistant().catch(() => {});
+      setEntities({});
+      setHaStatus("disconnected");
+    }
     setConflict(true);
     setSyncError(
       "Oturumun sona erdi. Değişikliklerin bu cihazda korunuyor; eşitlemek için yeniden giriş yap.",
@@ -583,8 +608,10 @@ export default function App() {
   // A save can time out on the client after the server already stored it.
   // If the cloud copy is exactly what we sent, adopt its revision silently.
   async function settleConflict(snapshot) {
+    const owner = userRef.current;
     try {
       const r = requireUser(await api("state"));
+      if (owner !== userRef.current) return;
       const same = (a, b) =>
         JSON.stringify({ ...a, updatedAt: 0 }) ===
         JSON.stringify({ ...b, updatedAt: 0 });
@@ -599,14 +626,18 @@ export default function App() {
         return;
       }
     } catch (e) {
+      if (owner !== userRef.current) return;
       if (e.status === 401) return sessionLost();
     }
     setConflict(true);
   }
   async function refreshCloud(replaceLocal = false) {
-    if (!user) return;
+    if (!user || user !== userRef.current) return;
+    const base = revRef.current;
+    const stale = () => user !== userRef.current || base !== revRef.current;
     try {
       const r = requireUser(await api("state"));
+      if (stale()) return;
       if (r.user.id !== userRef.current.id) {
         setSyncError("Başka bir hesapta giriş yapıldı. Sayfayı yenileyin.");
         setConflict(true);
@@ -619,6 +650,8 @@ export default function App() {
           revRef.current = null;
           setRevision(null);
           cache(dataRef.current, true, null);
+          dirtyRef.current = true;
+          setDirty(true);
           setConflict(false);
           setSyncError("");
           setModal(null);
@@ -640,6 +673,7 @@ export default function App() {
         notify("Diğer cihazdaki değişiklikler alındı.");
       }
     } catch (e) {
+      if (stale()) return;
       if (e.status === 401) sessionLost();
       else setSyncError(e.message);
     }
@@ -666,9 +700,9 @@ export default function App() {
       window.removeEventListener("focus", onFocus);
       window.removeEventListener("online", onFocus);
     };
-  }, [user, syncBusy, editor, modal]);
+  }, [user, syncBusy, editor, modal, live]);
   useEffect(() => {
-    if (live) return;
+    if (live || !cloudReady) return;
     const timer = setInterval(() => {
       let next = expireOverrides(dataRef.current);
       if (next.heating) {
@@ -694,7 +728,7 @@ export default function App() {
             p.days.includes(day) &&
             p.time === time,
         )) {
-          const key = date + program.id + time;
+          const key = next.id + date + program.id + time;
           if (runKeys.current.has(key)) continue;
           runKeys.current.add(key);
           try {
@@ -709,7 +743,9 @@ export default function App() {
               { time: Date.now(), text: "Demo programı: " + program.name },
               ...next.events,
             ].slice(0, 60);
-          } catch {}
+          } catch (error) {
+            notify(program.name + " çalıştırılamadı. " + error.message, true);
+          }
         }
       }
       if (next !== dataRef.current)
@@ -732,6 +768,7 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
   const ready = !live || (online && haStatus === "connected");
+  const visibleEntities = live && ready ? entities : {};
   const knownTemperatureUnit = ["°C", "°F"].includes(
     metadata.config?.unit_system?.temperature,
   );
@@ -745,23 +782,22 @@ export default function App() {
       humidity,
       battery,
       target = r.target;
-    if (live) {
+    if (live && !ready) {
+      values = [];
+      humidity = null;
+      battery = null;
+    } else if (live) {
       const measure = (d) => {
         const e = entities[d.entityId];
         if (!available(e)) return null;
         if (d.type === "climate" && !knownTemperatureUnit) return null;
-        const n =
-          d.type === "sensor"
-            ? temperatureC(e)
-            : metadata.config?.unit_system?.temperature === "°F"
-              ? ((e.attributes.current_temperature - 32) * 5) / 9
-              : e.attributes.current_temperature;
-        return Number.isFinite(n) ? n : null;
+        if (d.type === "sensor") return temperatureC(e);
+        return toCelsius(e.attributes?.current_temperature, metadata.config.unit_system.temperature);
       };
       values = (sensor ? [measure(sensor)] : valves.map(measure)).filter(
         (x) => x !== null,
       );
-      humidity = sensor ? entities[sensor.entityId]?.attributes.humidity : null;
+      humidity = roomHumidity(ds, entities, sensor, metadata.entities);
       battery = null;
       const ts = valves.map((d) => entities[d.entityId]).filter(available);
       if (
@@ -769,10 +805,7 @@ export default function App() {
         ts.length &&
         Number.isFinite(ts[0].attributes.temperature)
       )
-        target =
-          metadata.config?.unit_system?.temperature === "°F"
-            ? ((ts[0].attributes.temperature - 32) * 5) / 9
-            : ts[0].attributes.temperature;
+        target = toCelsius(ts[0].attributes.temperature, metadata.config.unit_system.temperature);
     } else {
       values = (sensor ? [sensor] : valves).map((d) => d.temperature);
       humidity = sensor?.humidity;
@@ -791,41 +824,14 @@ export default function App() {
       valves: valves.length,
       available:
         !live ||
-        (knownTemperatureUnit &&
-          valves.some((d) => available(entities[d.entityId]))),
+        (ready && knownTemperatureUnit && valves.length > 0 &&
+          valves.every((d) => available(entities[d.entityId]))),
     };
   });
-  const lights = data.lights.map((l) => {
-    const e = entities[l.entityId],
-      m = e?.attributes.supported_color_modes || [];
-    return {
-      ...l,
-      room: data.rooms.find((r) => r.id === l.roomId)?.name || "Atanmamış",
-      ...(live
-        ? {
-            on: e?.state === "on",
-            brightness: Math.round(
-              ((e?.attributes.brightness ?? 255) / 255) * 100,
-            ),
-            color: rgbToHex(e?.attributes.rgb_color),
-            kelvin: e?.attributes.color_temp_kelvin || l.kelvin,
-            available: available(e) && l.enabled,
-            colorSupported: m.some((x) =>
-              ["rgb", "rgbw", "rgbww", "hs", "xy"].includes(x),
-            ),
-            tempSupported: m.includes("color_temp"),
-            brightnessSupported: m.some((x) => x !== "onoff"),
-            minKelvin: e?.attributes.min_color_temp_kelvin,
-            maxKelvin: e?.attributes.max_color_temp_kelvin,
-          }
-        : {
-            available: l.enabled,
-            colorSupported: true,
-            tempSupported: true,
-            brightnessSupported: true,
-          }),
-    };
-  });
+  const lights = data.lights.map((l) => ({
+    ...lightView(l, visibleEntities[l.entityId], live),
+    room: data.rooms.find((r) => r.id === l.roomId)?.name || "Atanmamış",
+  }));
   const measures = rooms.map((r) => r.current).filter((x) => x !== null),
     average = measures.length
       ? measures.reduce((a, b) => a + b, 0) / measures.length
@@ -911,18 +917,17 @@ export default function App() {
     );
   }
   function lightChange(id, patch) {
-    const l = data.lights.find((l) => l.id === id);
-    if (!l.enabled) return;
-    const { white, ...values } = patch;
-    const next = {
-      ...l,
-      ...values,
-      colorMode: white ? "white" : patch.color ? "color" : l.colorMode,
-    };
-    runSteps(
-      [{ ...next, type: "light", targetId: id }],
+    const l = dataRef.current.lights.find((x) => x.id === id);
+    if (!l?.enabled) return;
+    return runSteps(
+      [{ type: "light", targetId: id, patch }],
       l.name + " ayarı",
-      (s) => ({ ...s, lights: s.lights.map((x) => (x.id === id ? next : x)) }),
+      (s) => ({
+        ...s,
+        lights: s.lights.map((x) =>
+          x.id === id && x.entityId === l.entityId && x.enabled ? { ...x, ...patch } : x,
+        ),
+      }),
     );
   }
   function runDevice(d, action) {
@@ -939,7 +944,12 @@ export default function App() {
   }
   // Gree switches, valve settings and other entities of the same HA device.
   async function companionAction(d, item, action) {
-    if (commandLock.current || !cloudReady) return false;
+    if (commandLock.current || !cloudReady || !d.enabled) return false;
+    if (live && (!available(entities[d.entityId]) ||
+        dataRef.current.devices.some((x) => x.entityId === item.entityId && !x.enabled))) {
+      notify("Cihaz veya bu ayar şu anda kullanılamıyor.", true);
+      return false;
+    }
     if (!live) {
       if (item.domain !== "switch" || !item.key) return false;
       const on = action.operation === "on";
@@ -1005,6 +1015,12 @@ export default function App() {
   function edit(k, r) {
     setModal(null);
     setEditor({ kind: k, record: structuredClone(r), isNew: false });
+  }
+  function pair(kind, record, entityId = "") {
+    setEditor({
+      kind, pairing: true, isNew: false,
+      record: { ...record, entityId, enabled: false },
+    });
   }
   function add(k) {
     setEditor({ kind: k, record: template(k, data), isNew: true });
@@ -1148,7 +1164,8 @@ export default function App() {
   async function connect() {
     setHaError("");
     try {
-      await connectHomeAssistant(hassUrl, setEntities, setHaStatus);
+      if (!cloudReady) throw new Error("Hesap bilgileri yükleniyor. Lütfen tekrar dene.");
+      await connectHomeAssistant(hassUrl, setEntities, setHaStatus, userRef.current?.id);
       setLive(true);
       setModal(null);
       notify("Home Assistant bağlandı.");
@@ -1291,7 +1308,7 @@ export default function App() {
           <div className="sidebar-foot">
             <Leaf size={14} />
             <span>Evin, senin ritminde.</span>
-            <span>v3.2</span>
+            <span>v3.3</span>
           </div>
         </div>
       </aside>
@@ -1448,7 +1465,7 @@ export default function App() {
                       EVİN SICAKLIĞI
                     </span>
                     <span className="soft-badge">
-                      {live ? "Canlı ölçüm" : "Örnek ölçüm"}
+                      {live ? ready ? "Canlı ölçüm" : "Çevrimdışı" : "Örnek ölçüm"}
                     </span>
                   </div>
                   <div className="comfort-reading">
@@ -1647,10 +1664,11 @@ export default function App() {
                           !cloudReady || !ready || commandBusy || !l.available
                         }
                         onChange={lightChange}
+                        onPair={() => pair("lights", data.lights.find((x) => x.id === l.id))}
                       />
                       {actions(
                         "lights",
-                        l,
+                        data.lights.find((x) => x.id === l.id),
                         data.lights.findIndex((x) => x.id === l.id),
                       )}
                     </div>
@@ -1716,7 +1734,7 @@ export default function App() {
           {page === "devices" && (
             <DevicePanel
               state={data}
-              entities={entities}
+              entities={visibleEntities}
               live={live}
               disabled={!cloudReady || !ready || commandBusy}
               temperatureUnit={metadata.config?.unit_system?.temperature}
@@ -1736,6 +1754,7 @@ export default function App() {
               }}
               onAdd={() => add("devices")}
               onDiscover={() => navigate("integrations")}
+              onPair={pair}
               actions={actions}
             >
               <HomeAssistantReadings
@@ -1749,13 +1768,14 @@ export default function App() {
           {page === "integrations" && (
             <IntegrationsPage
               state={data}
-              entities={entities}
+              entities={visibleEntities}
               metadata={metadata}
               connected={live && ready}
               busy={metadataBusy}
               hassUrl={hassUrl}
               onConnect={() => setModal("connect")}
               onRefresh={refreshMetadata}
+              onPair={pair}
               onImport={(list, options) => {
                 commit(
                   (s) => importEntities(s, list, options),
@@ -2291,7 +2311,7 @@ export default function App() {
           key={editor.kind + editor.record.id}
           {...editor}
           state={data}
-          entities={entities}
+          entities={visibleEntities}
           services={metadata.services}
           onClose={() => setEditor(null)}
           onSave={(r) => {
@@ -2381,7 +2401,7 @@ export default function App() {
           entities={entities}
           metadata={metadata}
           connected={live && ready}
-          hassUrl={hassUrl}
+          hassUrl={rememberedUrl()}
           onClose={() => setModal(null)}
           onSaved={(program) => {
             commit((s) => {

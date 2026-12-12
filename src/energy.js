@@ -99,6 +99,11 @@ export function estimatedCost(kwh, tariff) {
     ? kwh * tariff
     : null;
 }
+export function canExportEnergy(series) {
+  return Object.values(series ?? {}).some((meter) =>
+    meter.points.some((point) => Number.isFinite(point.kwh)),
+  );
+}
 export function energyCsv(series, names, timeZone) {
   const cell = (v) => {
     const raw = String(v),
